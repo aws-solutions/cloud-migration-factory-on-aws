@@ -21,6 +21,32 @@ class AtHashValidationFailed(Exception):
         super().__init__(self.message)
 
 
+def parse_group_claims(group_identity):
+    """
+    Normalise the cognito:groups claim into a set of exact group names.
+
+    The claim arrives as a Python list (Lambda authorizer context), a
+    comma-separated string (API Gateway Cognito authorizer), a bracketed
+    string like "[GroupA GroupB]" (older API Gateway), or None.
+
+    Returning a set lets callers do an exact-match membership test instead
+    of the substring-containment test ``group_name in group_identity``,
+    which would otherwise match a Cognito group whose name is a prefix or
+    infix of another (e.g. "Admin" satisfying "AdminViewer,Reader").
+    """
+    if group_identity is None:
+        return set()
+    if isinstance(group_identity, list):
+        return {str(g).strip() for g in group_identity if str(g).strip()}
+    s = str(group_identity).strip()
+    if s.startswith('[') and s.endswith(']'):
+        s = s[1:-1]
+    # Accept both comma and whitespace as delimiters; the bracketed form
+    # uses whitespace, the authorizer context string uses commas.
+    tokens = re.split(r'[,\s]+', s)
+    return {t.strip() for t in tokens if t.strip()}
+
+
 class HttpVerb:
     GET = "GET"
     POST = "POST"
@@ -382,6 +408,7 @@ class MFAuth(object):
 
     def get_user_policy(self, event):
         group_identity = event['requestContext']['authorizer']['claims']['cognito:groups']
+        user_groups = parse_group_claims(group_identity)
         role_list = self.role_table.scan()
 
         user_policy_list = []
@@ -389,7 +416,9 @@ class MFAuth(object):
         logger.debug(group_identity)
         for item in role_list['Items']:
             for group in item['groups']:
-                if (group['group_name'] in group_identity):
+                # Exact match, not substring: "AdminViewer" must not inherit
+                # the "Admin" role (CWE-863).
+                if group['group_name'] in user_groups:
                     for policy in item['policies']:
                         if policy['policy_id'] not in user_policy_list:
                             user_policy_list.append(policy['policy_id'])
@@ -516,6 +545,7 @@ class MFAuth(object):
 
     def get_user_policy_list(self, event):
         group_identity = event['requestContext']['authorizer']['claims']['cognito:groups']
+        user_groups = parse_group_claims(group_identity)
         user_policy_list = []
 
         role_list = self.role_table.scan()
@@ -524,7 +554,8 @@ class MFAuth(object):
         logger.debug('All Roles: %s', role_list['Items'])
         for item in role_list['Items']:
             for group in item['groups']:
-                if (group['group_name'] in group_identity):
+                # Exact match against the parsed set (see parse_group_claims).
+                if group['group_name'] in user_groups:
                     for policy in item['policies']:
                         if policy['policy_id'] not in user_policy_list:
                             user_policy_list.append(policy['policy_id'])

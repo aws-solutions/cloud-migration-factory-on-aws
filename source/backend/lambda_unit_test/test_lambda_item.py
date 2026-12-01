@@ -61,7 +61,7 @@ class LambdaItemTest(LambdaItemCommonTest):
         }
         test_common_utils.create_and_populate_upload_entities_metadata(
             self.ddb_client, self.upload_table_name,
-            records=[{'upload_id': self.iam_upload_id, 'auth_info': self.iam_auth_info, 'status': 'pending'}])
+            records=[{'upload_id': self.iam_upload_id, 'auth_info': self.iam_auth_info, 'status': 'in-progress'}])
         self.init_event_objects()
     
     def tearDown(self) -> None:
