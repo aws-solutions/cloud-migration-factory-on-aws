@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.6] - 2026-11-25
+
+### Fixed
+
+- **S3 Bulk-Import upload_id Replay**: The item/items Lambdas now only honour an `upload_id` while its upload record is `in-progress` and its `record_ttl`, if present, is not past. Records that are still `pending`, already `complete` / `failed`, missing a status, or expired no longer yield a reusable authorizer context.
+- **Role Group Exact Match**: `MFAuth.get_user_policy` and `MFAuth.get_user_policy_list` now compare each role's `group_name` to a parsed set of the user's Cognito groups rather than substringing against the raw claim. A group whose name is a prefix or infix of a role group name (e.g. `AdminViewer` vs `Admin`) can no longer silently inherit that role (CWE-863).
+
 ## [5.0.5] - 2026-10-19
 
 ### Fixed

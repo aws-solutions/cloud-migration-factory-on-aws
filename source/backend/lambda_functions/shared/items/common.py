@@ -3,6 +3,7 @@
 
 import os
 import json
+import time
 from datetime import datetime, timezone
 from policy import MFAuth
 from typing import Any
@@ -178,19 +179,14 @@ def resolve_verified_auth_info(upload_id, logging_context):
     """
     Resolve the server-verified Cognito authorizer context for an S3 import.
 
-    The identity used to authorise a bulk import is read from the trusted upload
-    tracking table (written only by the Cognito-authenticated upload Lambda),
-    keyed by the upload_id reference supplied in the request body. This prevents
-    callers of the IAM/S3 import path from supplying (spoofing) their own claims
-    in the request body (CWE-290 / CWE-287 / CWE-639).
+    The authoriser context is read from the trusted upload tracking table
+    (written only by the Cognito-authenticated upload Lambda), not from the
+    caller's request body (CWE-290 / CWE-287 / CWE-639).
 
-    Args:
-        upload_id: The upload tracking id referenced by the import request
-        logging_context: Context string for logging
-
-    Returns:
-        dict: The stored authorizer context ({'claims': {...}}) if found and
-              well-formed, otherwise None.
+    Replay protection: the stored claims are honoured only while the upload
+    is 'in-progress' (the s3-import pipeline has already flipped it away
+    from 'pending') and record_ttl, if present, is not already in the past.
+    All other states are refused.
     """
     if not upload_id or not isinstance(upload_id, str):
         logger.error(f'{PREFIX_INVOCATION} {logging_context}, Missing or invalid upload_id for S3 import')
@@ -206,6 +202,30 @@ def resolve_verified_auth_info(upload_id, logging_context):
     if not record:
         logger.error(f'{PREFIX_INVOCATION} {logging_context}, Upload record not found for upload_id: {upload_id}')
         return None
+
+    # Only 'in-progress' is a valid import window; everything else (pending,
+    # complete, failed, or missing) is a replay attempt.
+    status = record.get('status')
+    if status != 'in-progress':
+        logger.error(
+            f'{PREFIX_INVOCATION} {logging_context}, Refusing S3 import for upload_id '
+            f'{upload_id}: status={status!r}, expected "in-progress"')
+        return None
+
+    # DynamoDB TTL sweep is asynchronous; enforce expiry synchronously.
+    record_ttl = record.get('record_ttl')
+    if record_ttl is not None:
+        try:
+            if int(record_ttl) < int(time.time()):
+                logger.error(
+                    f'{PREFIX_INVOCATION} {logging_context}, Refusing S3 import for upload_id '
+                    f'{upload_id}: record_ttl expired')
+                return None
+        except (TypeError, ValueError):
+            logger.error(
+                f'{PREFIX_INVOCATION} {logging_context}, Refusing S3 import for upload_id '
+                f'{upload_id}: record_ttl is not an integer')
+            return None
 
     auth_info = record.get('auth_info')
     if not isinstance(auth_info, dict) or not auth_info.get('claims'):

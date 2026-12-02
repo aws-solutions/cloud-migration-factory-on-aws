@@ -160,7 +160,7 @@ class CommonItemsTest(LambdaItemCommonTest):
                              'email': 'alice@example.com'}}
         test_common_utils.create_and_populate_upload_entities_metadata(
             self.ddb_client, upload_table_name,
-            records=[{'upload_id': 'upload-abc', 'auth_info': stored, 'status': 'pending'}])
+            records=[{'upload_id': 'upload-abc', 'auth_info': stored, 'status': 'in-progress'}])
 
         result = resolve_verified_auth_info('upload-abc', 'app:PUT')
 
@@ -184,9 +184,80 @@ class CommonItemsTest(LambdaItemCommonTest):
         from shared.items.common import resolve_verified_auth_info, upload_table_name
         test_common_utils.create_and_populate_upload_entities_metadata(
             self.ddb_client, upload_table_name,
-            records=[{'upload_id': 'no-claims', 'auth_info': {}, 'status': 'pending'}])
+            records=[{'upload_id': 'no-claims', 'auth_info': {}, 'status': 'in-progress'}])
 
         self.assertIsNone(resolve_verified_auth_info('no-claims', 'app:PUT'))
+
+    def test_resolve_verified_auth_info_rejects_pending_status(self):
+        """Pending records have not yet been picked up by the s3 import
+        pipeline; their claims must not be honoured."""
+        import test_common_utils
+        from shared.items.common import resolve_verified_auth_info, upload_table_name
+        stored = {'claims': {'cognito:username': 'alice', 'cognito:groups': 'admin',
+                             'email': 'alice@example.com'}}
+        test_common_utils.create_and_populate_upload_entities_metadata(
+            self.ddb_client, upload_table_name,
+            records=[{'upload_id': 'upload-pending', 'auth_info': stored, 'status': 'pending'}])
+
+        self.assertIsNone(resolve_verified_auth_info('upload-pending', 'app:PUT'))
+
+    def test_resolve_verified_auth_info_rejects_completed_status(self):
+        """Completed records must not be replayable."""
+        import test_common_utils
+        from shared.items.common import resolve_verified_auth_info, upload_table_name
+        stored = {'claims': {'cognito:username': 'alice', 'cognito:groups': 'admin',
+                             'email': 'alice@example.com'}}
+        test_common_utils.create_and_populate_upload_entities_metadata(
+            self.ddb_client, upload_table_name,
+            records=[{'upload_id': 'upload-complete', 'auth_info': stored, 'status': 'complete'}])
+        test_common_utils.create_and_populate_upload_entities_metadata(
+            self.ddb_client, upload_table_name,
+            records=[{'upload_id': 'upload-failed', 'auth_info': stored, 'status': 'failed'}])
+
+        self.assertIsNone(resolve_verified_auth_info('upload-complete', 'app:PUT'))
+        self.assertIsNone(resolve_verified_auth_info('upload-failed', 'app:PUT'))
+
+    def test_resolve_verified_auth_info_rejects_missing_status(self):
+        """Absent status is not treated as 'in-progress'."""
+        import test_common_utils
+        from shared.items.common import resolve_verified_auth_info, upload_table_name
+        stored = {'claims': {'cognito:username': 'alice', 'cognito:groups': 'admin',
+                             'email': 'alice@example.com'}}
+        test_common_utils.create_and_populate_upload_entities_metadata(
+            self.ddb_client, upload_table_name,
+            records=[{'upload_id': 'upload-no-status', 'auth_info': stored}])
+
+        self.assertIsNone(resolve_verified_auth_info('upload-no-status', 'app:PUT'))
+
+    def test_resolve_verified_auth_info_rejects_expired_record_ttl(self):
+        """Expired records are refused synchronously; DynamoDB TTL sweep lags."""
+        import time as _time
+        import test_common_utils
+        from shared.items.common import resolve_verified_auth_info, upload_table_name
+        stored = {'claims': {'cognito:username': 'alice', 'cognito:groups': 'admin',
+                             'email': 'alice@example.com'}}
+        past_ttl = int(_time.time()) - 60
+        test_common_utils.create_and_populate_upload_entities_metadata(
+            self.ddb_client, upload_table_name,
+            records=[{'upload_id': 'upload-expired', 'auth_info': stored,
+                      'status': 'in-progress', 'record_ttl': past_ttl}])
+
+        self.assertIsNone(resolve_verified_auth_info('upload-expired', 'app:PUT'))
+
+    def test_resolve_verified_auth_info_accepts_future_record_ttl(self):
+        """A future record_ttl does not itself trigger a denial."""
+        import time as _time
+        import test_common_utils
+        from shared.items.common import resolve_verified_auth_info, upload_table_name
+        stored = {'claims': {'cognito:username': 'alice', 'cognito:groups': 'admin',
+                             'email': 'alice@example.com'}}
+        future_ttl = int(_time.time()) + 3600
+        test_common_utils.create_and_populate_upload_entities_metadata(
+            self.ddb_client, upload_table_name,
+            records=[{'upload_id': 'upload-future-ttl', 'auth_info': stored,
+                      'status': 'in-progress', 'record_ttl': future_ttl}])
+
+        self.assertEqual(stored, resolve_verified_auth_info('upload-future-ttl', 'app:PUT'))
 
     def test_json_encoder_decimal(self):
         from shared.items.common import JsonEncoder

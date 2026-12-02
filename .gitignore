@@ -50,6 +50,7 @@ source/integrations/integration_unit_tests/.coverage*
 __pycache__
 
 # Build files
+git-info
 build/
 /build/
 ../../build/

@@ -543,3 +543,112 @@ class PolicyTestCase(TestCase):
             }
         }
         self.assertEqual(response, expected_response)
+
+
+    # ------------------------------------------------------------------
+    # Exact group match, not substring containment.
+    # ------------------------------------------------------------------
+
+    def test_parse_group_claims_list(self):
+        """List form (Lambda authorizer context)."""
+        from lambda_layers.lambda_layer_policy.python.policy import parse_group_claims
+        self.assertEqual({'admin', 'readonly'}, parse_group_claims(['admin', 'readonly']))
+
+    def test_parse_group_claims_comma_separated_string(self):
+        """Comma-separated form (API Gateway Cognito authorizer)."""
+        from lambda_layers.lambda_layer_policy.python.policy import parse_group_claims
+        self.assertEqual({'admin', 'readonly'}, parse_group_claims('admin,readonly'))
+
+    def test_parse_group_claims_bracketed_string(self):
+        """Bracketed "[a b]" form (older API Gateway)."""
+        from lambda_layers.lambda_layer_policy.python.policy import parse_group_claims
+        self.assertEqual({'admin', 'readonly'}, parse_group_claims('[admin readonly]'))
+        self.assertEqual({'admin', 'readonly'}, parse_group_claims('[admin, readonly]'))
+
+    def test_parse_group_claims_empty_and_none(self):
+        from lambda_layers.lambda_layer_policy.python.policy import parse_group_claims
+        self.assertEqual(set(), parse_group_claims(None))
+        self.assertEqual(set(), parse_group_claims(''))
+        self.assertEqual(set(), parse_group_claims([]))
+        self.assertEqual(set(), parse_group_claims('   '))
+
+    def test_get_user_policy_list_rejects_substring_group(self):
+        """A group whose name contains a role group name must not inherit
+        that role (CWE-863)."""
+        event = {
+            "requestContext": {
+                "authorizer": {
+                    "claims": {
+                        "email": self.email,
+                        "cognito:groups": "readonlyExtended",
+                        "cognito:username": "testuser"
+                    }
+                }
+            },
+            "httpMethod": "PUT"
+        }
+        self.assertEqual([], self.auth.get_user_policy_list(event))
+
+    def test_get_user_policy_list_rejects_admin_substring(self):
+        """"adminhelper" must not pick up the "admin" role."""
+        event = {
+            "requestContext": {
+                "authorizer": {
+                    "claims": {
+                        "email": self.email,
+                        "cognito:groups": "adminhelper",
+                        "cognito:username": "testuser"
+                    }
+                }
+            },
+            "httpMethod": "PUT"
+        }
+        self.assertEqual([], self.auth.get_user_policy_list(event))
+
+    def test_get_user_policy_list_admin_exact_match(self):
+        event = {
+            "requestContext": {
+                "authorizer": {
+                    "claims": {
+                        "email": self.email,
+                        "cognito:groups": "admin",
+                        "cognito:username": "testuser"
+                    }
+                }
+            },
+            "httpMethod": "PUT"
+        }
+        self.assertEqual(['1'], self.auth.get_user_policy_list(event))
+
+    def test_get_user_policy_rejects_substring_group(self):
+        """Same guarantee for the other resolution path."""
+        event = {
+            "requestContext": {
+                "authorizer": {
+                    "claims": {
+                        "email": self.email,
+                        "cognito:groups": "readonlyExtended",
+                        "cognito:username": "testuser"
+                    }
+                }
+            },
+            "httpMethod": "GET"
+        }
+        user_policy_list, _user = self.auth.get_user_policy(event)
+        self.assertEqual([], user_policy_list)
+
+    def test_get_user_policy_admin_exact_match(self):
+        event = {
+            "requestContext": {
+                "authorizer": {
+                    "claims": {
+                        "email": self.email,
+                        "cognito:groups": "admin",
+                        "cognito:username": "testuser"
+                    }
+                }
+            },
+            "httpMethod": "GET"
+        }
+        user_policy_list, _user = self.auth.get_user_policy(event)
+        self.assertEqual(['1'], user_policy_list)
