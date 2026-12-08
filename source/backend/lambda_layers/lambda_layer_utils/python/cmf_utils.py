@@ -259,10 +259,15 @@ def is_admin_request(event):
     Args:
         event: API Gateway proxy event, or an internally synthesised event.
 
+    Read-only exception: GET requests for the resources in
+    READ_ONLY_RESOURCES_FOR_ALL_GROUPS are allowed for any caller in at least
+    one Cognito group, because the web console loads them for every user.
+
     Returns:
-        bool: True if the caller is an admin or is a trusted internal caller;
+        bool: True if the caller is an admin, is a trusted internal caller, or
+              is a Cognito group member making a GET on a read-only resource;
               False if the request reached API Gateway without authorizer
-              context, or has context that lacks admin group membership.
+              context, or otherwise lacks admin group membership.
     """
     request_context = event.get('requestContext') or {}
     if not request_context:
@@ -274,7 +279,24 @@ def is_admin_request(event):
         # Came through API Gateway but no authorizer context was attached.
         return False
 
-    return ADMIN_COGNITO_GROUP in _extract_cognito_groups(event)
+    groups = _extract_cognito_groups(event)
+    if ADMIN_COGNITO_GROUP in groups:
+        return True
+
+    # The web console reads these resources for every user when it loads, so any
+    # caller in a Cognito group may GET them. All other methods stay admin only.
+    return bool(groups) and event.get('httpMethod') == 'GET' and \
+        event.get('resource') in READ_ONLY_RESOURCES_FOR_ALL_GROUPS
+
+
+# API Gateway resource paths readable by any Cognito group (see is_admin_request).
+READ_ONLY_RESOURCES_FOR_ALL_GROUPS = frozenset({
+    '/admin/schema',
+    '/admin/schema/{schema_name}',
+    '/admin/role',
+    '/admin/policy',
+    '/login/groups',
+})
 
 
 def create_admin_forbidden_response():
