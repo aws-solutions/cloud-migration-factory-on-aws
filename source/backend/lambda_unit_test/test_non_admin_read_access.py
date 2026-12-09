@@ -5,15 +5,20 @@
 
 The web console calls GET /admin/schema, /admin/schema/{schema_name},
 /admin/role, /admin/policy and /login/groups when it loads, for every user.
-Users outside the admin group must be able to make those reads, otherwise the
-console fails to load for them. Every other Admin API method and path must
-remain restricted to the admin group.
+Users outside the admin group whose Cognito group is mapped to a CMF role must
+be able to make those reads, otherwise the console fails to load for them.
+Users in no mapped group, such as a federated user who is only in the identity
+provider's group, must still be denied. Every other Admin API method and path
+must remain restricted to the admin group.
 """
 
 import logging
 import sys
 from pathlib import Path
 from unittest import TestCase, mock
+
+import boto3
+from moto import mock_aws
 
 import test_common_utils
 from test_common_utils import default_mock_os_environ
@@ -31,15 +36,21 @@ mock_os_environ = {
     'clientid': 'testclientid'
 }
 
-NON_ADMIN_GROUPS = ['operator']
+# 'readonly' is mapped to the FactoryReadOnly role in sample_data/roles.json.
+NON_ADMIN_GROUPS = ['readonly']
+# Group Cognito adds every federated user to; not mapped to any CMF role.
+PROVIDER_ONLY_GROUPS = ['us-east-1_EXAMPLE_MYSSO']
 
 
+@mock_aws
 @mock.patch.dict('os.environ', mock_os_environ)
 class AuthorizerReadOnlyAdminApiTest(TestCase):
 
     @mock.patch.dict('os.environ', mock_os_environ)
     def setUp(self) -> None:
         from lambda_layers.lambda_layer_policy.python.policy import MFAuth
+        roles_table_name = '{}-{}-roles'.format(mock_os_environ['application'], mock_os_environ['environment'])
+        test_common_utils.create_and_populate_roles(boto3.client('dynamodb'), roles_table_name)
         self.auth = MFAuth()
         self.email = 'operator@example.com'
 
@@ -76,6 +87,25 @@ class AuthorizerReadOnlyAdminApiTest(TestCase):
                 policy = self._evaluate(NON_ADMIN_GROUPS, 'GET', path)
                 self.assertEqual(0, len(policy.allow_methods))
                 self.assertGreater(len(policy.deny_methods), 0)
+
+    def test_group_not_mapped_to_cmf_role_cannot_read(self):
+        for group in [PROVIDER_ONLY_GROUPS, ['readonlyX'], ['unmapped']]:
+            with self.subTest(group=group):
+                policy = self._evaluate(group, 'GET', '/admin/schema')
+                self.assertEqual(0, len(policy.allow_methods))
+                self.assertGreater(len(policy.deny_methods), 0)
+
+    def test_federated_user_with_mapped_group_can_read(self):
+        policy = self._evaluate(PROVIDER_ONLY_GROUPS + NON_ADMIN_GROUPS, 'GET', '/admin/schema')
+        self.assertEqual(1, len(policy.allow_methods))
+        self.assertEqual(0, len(policy.deny_methods))
+
+    def test_has_cmf_role_matches_exactly(self):
+        self.assertTrue(self.auth.has_cmf_role(['readonly']))
+        self.assertTrue(self.auth.has_cmf_role('readonly,other'))
+        self.assertFalse(self.auth.has_cmf_role(['read']))
+        self.assertFalse(self.auth.has_cmf_role(None))
+        self.assertFalse(self.auth.has_cmf_role([]))
 
     def test_user_without_any_group_cannot_read(self):
         policy = self._evaluate(None, 'GET', '/admin/schema')
