@@ -58,6 +58,23 @@ class HttpVerb:
     ALL = "*"
 
 
+# Admin API resources that the web console reads for every user when it loads.
+# A user whose Cognito group is mapped to a CMF role may GET these; all other
+# Admin API methods and paths remain restricted to the admin group. These match the
+# resources allowed by cmf_utils.READ_ONLY_RESOURCES_FOR_ALL_GROUPS.
+ADMIN_API_READ_ONLY_PATHS = ('/admin/schema', '/admin/role', '/admin/policy')
+
+
+def is_admin_api_read_only_request(method, path):
+    if method != 'GET' or path is None:
+        return False
+    if path in ADMIN_API_READ_ONLY_PATHS:
+        return True
+    # /admin/schema/{schema_name}: exactly one non-empty segment after /admin/schema/
+    schema_name = path[len('/admin/schema/'):] if path.startswith('/admin/schema/') else ''
+    return schema_name != '' and '/' not in schema_name
+
+
 class AuthPolicy(object):
     aws_account_id = ""
     """The AWS account id the policy will be generated for. This is used to create the method ARNs."""
@@ -300,9 +317,34 @@ class MFAuth(object):
 
         return access
 
+    def has_cmf_role(self, group_identity):
+        """
+        Return True if any of the caller's Cognito groups is mapped to a CMF role.
+
+        Federated users are added automatically to the identity provider's group
+        (<userpool>_<provider>), so membership of any group alone does not mean the
+        user was given access to CMF. Group names are compared exactly.
+        """
+        user_groups = parse_group_claims(group_identity)
+        if not user_groups:
+            return False
+        for item in self.role_table.scan()['Items']:
+            for role_group in item.get('groups', []):
+                if role_group.get('group_name') in user_groups:
+                    return True
+        return False
+
     def add_methods_for_admin_api(self, api_type, group, email, policy, method, path):
         if (api_type == 'admin'):
             logger.info('Admin API Access')
+            if group is not None and 'admin' not in group and is_admin_api_read_only_request(method, path) \
+                    and self.has_cmf_role(group):
+                # The web console loads these resources for every user at start up,
+                # so a user whose Cognito group is mapped to a CMF role may read them.
+                # Writes stay admin only.
+                logger.info('Allowing read-only Admin API Access, %s %s, %s', method, path, email)
+                policy.allow_method(method, path)
+                return
             if group is not None:
                 if 'admin' in group:
                     logger.info('Allowing Admin API Access, %s', email)
