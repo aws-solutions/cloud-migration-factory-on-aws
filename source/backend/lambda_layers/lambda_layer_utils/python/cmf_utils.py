@@ -3,12 +3,14 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import os
+import time
 import requests
 import json
 import botocore
 from cmf_types import NotificationType
 from cmf_logger import logger
 import boto3
+import cmf_boto
 from botocore.exceptions import ClientError
 
 # System-wide data format for logging and notifications.
@@ -275,6 +277,73 @@ def is_admin_request(event):
         return False
 
     return ADMIN_COGNITO_GROUP in _extract_cognito_groups(event)
+
+
+# How long a warm container reuses the roles table for caller_has_cmf_role.
+# Trade-off: a change to a role's groups can take up to this long to show in
+# non-admin schema reads. is_admin_request doesn't use the roles table.
+ROLES_CACHE_TTL_SECONDS = 30
+
+_roles_cache = {}
+
+
+def _get_roles_cached(table_name, ttl=ROLES_CACHE_TTL_SECONDS):
+    """
+    Return every item in the roles table, reusing a read made in the last
+    ttl seconds. A read error is raised and nothing is cached.
+    """
+    cached = _roles_cache.get(table_name)
+    current = time.monotonic()
+    if cached and current < cached['expires']:
+        return cached['items']
+    roles_table = cmf_boto.resource('dynamodb').Table(table_name)  # cmf_boto adds the solution user agent
+    response = roles_table.scan()
+    items = response.get('Items', [])
+    while 'LastEvaluatedKey' in response:
+        response = roles_table.scan(ExclusiveStartKey=response['LastEvaluatedKey'])
+        items.extend(response.get('Items', []))
+    _roles_cache[table_name] = {'items': items, 'expires': current + ttl}
+    return items
+
+
+def clear_roles_cache():
+    _roles_cache.clear()
+
+
+def caller_has_cmf_role(event):
+    """
+    Independently verify that the caller of an API Gateway request belongs to
+    a Cognito group that is mapped to at least one CMF role.
+
+    Used for the few Admin API reads that every console user needs (the
+    schema), alongside is_admin_request for everything else. Group names are
+    matched exactly against each role's group_name. Fails closed: a request
+    without authorizer context, a caller with no groups, or a roles table read
+    error all return False.
+
+    Args:
+        event: API Gateway proxy event.
+
+    Returns:
+        bool: True if one of the caller's groups is mapped to a CMF role.
+    """
+    request_context = event.get('requestContext') or {}
+    if not request_context.get('authorizer'):
+        return False
+
+    user_groups = set(_extract_cognito_groups(event))
+    if not user_groups:
+        return False
+
+    roles_table_name = '{}-{}-roles'.format(os.environ['application'], os.environ['environment'])
+    try:
+        for role in _get_roles_cached(roles_table_name):
+            for group in role.get('groups', []):
+                if group.get('group_name') in user_groups:
+                    return True
+    except Exception as e:  # noqa: BLE001 - any read error must deny, not fail the request
+        logger.error('Could not read CMF roles, denying access: %s', e)
+    return False
 
 
 def create_admin_forbidden_response():

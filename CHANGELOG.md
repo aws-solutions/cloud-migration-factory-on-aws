@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.7] - 2026-12-11
+
+### Fixed
+
+- **Console Access for Non-Admin Roles**: Users outside the `admin` Cognito group, including the built-in `readonly` role and custom roles, could not load the web console since 5.0.3 and saw "AxiosError: Network Error". The console now loads each user's own permissions from a new `GET /login/permissions` endpoint, and users whose group is mapped to a CMF role can read the schema. Role, policy and user management stays restricted to the `admin` group.
+- **API Error Responses**: API Gateway 4XX and 5XX responses now include the CORS header, so the console reports the real status of a denied or failed request instead of a network error.
+
 ## [5.0.6] - 2026-11-25
 
 ### Fixed

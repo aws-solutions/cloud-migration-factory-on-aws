@@ -100,7 +100,12 @@ const AllAttributes = (props: AllAttributesParams) => {
   const [{ isLoading: isLoadingScripts, data: dataScripts, error: errorScripts }] = useAutomationScripts();
   const [{ isLoading: isLoadingSecrets, data: dataSecrets, error: errorSecrets }] = useCredentialManager();
   const [{ isLoading: isLoadingDatabases, data: dataDatabases, error: errorDatabases }] = useGetDatabases<Database>();
-  const [{ isLoading: permissionsIsLoading, data: permissionsData }] = useAdminPermissions();
+  // Policies and users come from admin-only APIs, so only load them when the
+  // schema has a relationship to them.
+  const needsAdminPermissions = (props.schema?.attributes ?? []).some(
+    (attribute) => attribute.rel_entity === "policy" || attribute.rel_entity === "user"
+  );
+  const [{ isLoading: permissionsIsLoading, data: permissionsData }] = useAdminPermissions(needsAdminPermissions);
   const [{ isLoading: isLoadingPipelines, data: dataPipelines, error: errorPipelines }] = useGetPipelines();
   const [{ isLoading: isLoadingPipelineTemplates, data: dataPipelineTemplates, error: errorPipelineTemplates }] =
     useGetPipelineTemplates();

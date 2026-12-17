@@ -4,6 +4,7 @@ import base64
 import os
 import boto3
 import re
+import time
 import requests
 import simplejson as json
 import jwt
@@ -45,6 +46,94 @@ def parse_group_claims(group_identity):
     # uses whitespace, the authorizer context string uses commas.
     tokens = re.split(r'[,\s]+', s)
     return {t.strip() for t in tokens if t.strip()}
+
+
+SCHEMA_READ_PATH = re.compile(r'^/admin/schema(/[^/]+)?/?$')
+
+
+def is_schema_read_request(method, path):
+    """True for GET /admin/schema and GET /admin/schema/{schema_name}."""
+    return method == 'GET' and bool(SCHEMA_READ_PATH.match(path or ''))
+
+
+# How long a warm container reuses the roles table. Trade-off: a change to a
+# role's groups or policies can take up to this long to show in schema-read
+# checks and in GET /login/permissions, for every user including admins. The
+# admin group check itself doesn't use the roles table, and data access on the
+# User and Tools APIs reads the table on every request.
+ROLES_CACHE_TTL_SECONDS = 30
+
+_roles_cache = {}
+
+
+def get_roles_cached(table, ttl=ROLES_CACHE_TTL_SECONDS):
+    """
+    Return every item in the roles table, reusing a read made in the last
+    ttl seconds. A read error is raised and nothing is cached, so callers
+    fail closed.
+    """
+    key = getattr(table, 'name', None)
+    cached = _roles_cache.get(key)
+    current = time.monotonic()
+    if cached and current < cached['expires']:
+        return cached['items']
+    items = scan_all_items(table)
+    _roles_cache[key] = {'items': items, 'expires': current + ttl}
+    return items
+
+
+def clear_roles_cache():
+    _roles_cache.clear()
+
+
+def scan_all_items(table):
+    """Scan a DynamoDB table, following LastEvaluatedKey to the end."""
+    response = table.scan()
+    items = response.get('Items', [])
+    while 'LastEvaluatedKey' in response:
+        response = table.scan(ExclusiveStartKey=response['LastEvaluatedKey'])
+        items.extend(response.get('Items', []))
+    return items
+
+
+def _merge_attributes(existing, new_attributes):
+    for attr in new_attributes:
+        if attr not in existing:
+            existing.append(attr)
+
+
+def merge_entity_access(policies):
+    """
+    Merge the entity_access lists of several policies into one access map,
+    keyed by schema name:
+
+    - a create/read/update/delete flag is granted if any policy grants it;
+    - a flag a policy leaves out counts as not granted;
+    - attribute lists are combined, without duplicates.
+
+    This is the same any-policy-grants rule the backend applies when it
+    enforces access (see get_allow_access), so the console shows what the
+    API will allow.
+
+    Returns:
+        dict: {schema_name: {'create': bool, 'read': bool, 'update': bool,
+               'delete': bool, 'attributes': [...]}}
+    """
+    result = {}
+    for policy in policies:
+        for entity in policy.get('entity_access') or []:
+            schema_name = entity.get('schema_name')
+            if not schema_name:
+                continue
+            access = result.setdefault(schema_name, {
+                'create': False, 'read': False, 'update': False, 'delete': False, 'attributes': []
+            })
+            for action in ('create', 'read', 'update', 'delete'):
+                if entity.get(action):
+                    access[action] = True
+            if isinstance(entity.get('attributes'), list):
+                _merge_attributes(access['attributes'], entity['attributes'])
+    return result
 
 
 class HttpVerb:
@@ -311,6 +400,16 @@ class MFAuth(object):
                     except NameError as e:
                         logger.info(f'Denying Admin API Access due to: {e} with user: {email}')
                         policy.deny_all_methods()
+                elif is_schema_read_request(method, path) and self.user_has_cmf_role(group):
+                    # Every console page renders from the schema, so any user
+                    # whose group is mapped to a CMF role may read it. All
+                    # other Admin API requests stay admin-only.
+                    logger.info('Allowing Admin API schema read, %s', email)
+                    try:
+                        policy.allow_method(method, path)
+                    except NameError as e:
+                        logger.info(f'Denying Admin API Access due to: {e} with user: {email}')
+                        policy.deny_all_methods()
                 else:
                     logger.info('Denying Admin API Access, %s', email)
                     policy.deny_all_methods()
@@ -318,6 +417,56 @@ class MFAuth(object):
             else:
                 logger.info('Denying Admin API, as user is not a member of any Cognito groups: %s', email)
                 policy.deny_all_methods()
+
+    def get_policy_ids_for_groups(self, user_groups):
+        """
+        Return the IDs of the policies attached to every role mapped to one of
+        user_groups, in role-scan order and without duplicates.
+
+        user_groups must be a set of exact group names (see parse_group_claims);
+        a group only matches a role's group_name exactly.
+        """
+        user_policy_list = []
+        for item in get_roles_cached(self.role_table):
+            for group in item.get('groups', []):
+                if group.get('group_name') in user_groups:
+                    for policy in item.get('policies', []):
+                        if policy['policy_id'] not in user_policy_list:
+                            user_policy_list.append(policy['policy_id'])
+        return user_policy_list
+
+    def user_has_cmf_role(self, group_identity):
+        """
+        True if at least one of the caller's Cognito groups is mapped to a CMF
+        role. Fails closed: a roles table read error returns False.
+        """
+        user_groups = parse_group_claims(group_identity)
+        if not user_groups:
+            return False
+        try:
+            for item in get_roles_cached(self.role_table):
+                for group in item.get('groups', []):
+                    if group.get('group_name') in user_groups:
+                        return True
+        except Exception as e:  # NOSONAR fail closed on any read error
+            logger.error('Could not read CMF roles, denying access: %s', e)
+        return False
+
+    def get_entity_access_for_groups(self, group_identity):
+        """
+        Return the caller's effective entity access: the policies of every role
+        mapped to one of the caller's groups, merged with merge_entity_access.
+        """
+        user_groups = parse_group_claims(group_identity)
+        if not user_groups:
+            return {}
+        policy_ids = self.get_policy_ids_for_groups(user_groups)
+        policies = []
+        for policy_id in policy_ids:
+            response = self.policy_table.get_item(Key={'policy_id': policy_id})
+            if 'Item' in response:
+                policies.append(response['Item'])
+        return merge_entity_access(policies)
 
     def add_methods_for_login_api(self, api_type, group, email, policy, method, path):
         if (api_type == 'login'):
