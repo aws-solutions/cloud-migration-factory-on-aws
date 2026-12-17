@@ -96,3 +96,74 @@ test("it renders an error when schema load fails", async () => {
   screen.logTestingPlaygroundURL();
   expect(await screen.findByText(/403/i)).toBeInTheDocument();
 });
+
+describe("user permissions", () => {
+  const NON_ADMIN_SESSION = { ...TEST_SESSION_STATE, userGroups: ["readonly"] };
+
+  function renderAppWithGroups(session = NON_ADMIN_SESSION) {
+    return render(
+      <MemoryRouter initialEntries={["/"]}>
+        <NotificationContextProvider>
+          <ToolsContextProvider>
+            <SessionContext.Provider value={session}>
+              <div id="modal-root" />
+              <App></App>
+            </SessionContext.Provider>
+          </ToolsContextProvider>
+        </NotificationContextProvider>
+      </MemoryRouter>
+    );
+  }
+
+  function recordRequestedPaths() {
+    const paths: string[] = [];
+    server.events.on("request:start", (request) => {
+      paths.push(request.url.pathname);
+    });
+    return paths;
+  }
+
+  afterEach(() => {
+    server.events.removeAllListeners();
+  });
+
+  test("a non-admin user's own access is loaded from /login/permissions, not from the admin API", async () => {
+    // GIVEN
+    server.use(
+      rest.get("/admin/schema", (request, response, context) => {
+        return response(context.status(200), context.json(TEST_SCHEMAS));
+      })
+    );
+    const paths = recordRequestedPaths();
+
+    // WHEN
+    renderAppWithGroups();
+    await waitForElementToBeRemoved(screen.getByText("Loading"));
+    expect(await screen.findByText(/migration factory overview/i)).toBeInTheDocument();
+
+    // THEN
+    expect(paths).toContain("/login/permissions");
+    expect(paths).not.toContain("/admin/role");
+    expect(paths).not.toContain("/admin/policy");
+    expect(paths).not.toContain("/admin/users");
+    expect(paths).not.toContain("/login/groups");
+  });
+
+  test("it tells the user when their permissions cannot be loaded", async () => {
+    // GIVEN
+    server.use(
+      rest.get("/admin/schema", (request, response, context) => {
+        return response(context.status(200), context.json(TEST_SCHEMAS));
+      }),
+      rest.get("/login/permissions", (request, response, context) => {
+        return response(context.status(500), context.json({ errors: ["Could not load user permissions."] }));
+      })
+    );
+
+    // WHEN
+    renderAppWithGroups();
+
+    // THEN
+    expect(await screen.findByText("Your permissions could not be loaded.")).toBeInTheDocument();
+  });
+});

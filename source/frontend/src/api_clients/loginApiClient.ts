@@ -10,4 +10,12 @@ export default class LoginApiClient {
   getGroups() {
     return API.get(this.apiName, "/login/groups", {});
   }
+
+  /**
+   * The signed-in user's own effective entity access, merged from every policy
+   * of every role mapped to the user's groups.
+   */
+  getMyPermissions() {
+    return API.get(this.apiName, "/login/permissions", {});
+  }
 }

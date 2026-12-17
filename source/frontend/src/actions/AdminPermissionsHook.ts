@@ -28,9 +28,18 @@ const emptyPermissions: PermissionsModel = {
   users: [],
 };
 
-export const useAdminPermissions: () => [PermissionsReducerState, { update: () => Promise<unknown> }] = () => {
+/**
+ * Loads all roles, policies, users and groups from the admin-only APIs.
+ *
+ * @param enabled when false, nothing is loaded on mount (update() still
+ *   works). Lets components that only sometimes need this data avoid admin
+ *   API calls for users outside the admin group.
+ */
+export const useAdminPermissions: (
+  enabled?: boolean
+) => [PermissionsReducerState, { update: () => Promise<unknown> }] = (enabled = true) => {
   const [state, dispatch] = useReducer(reducer, {
-    isLoading: true,
+    isLoading: enabled,
     data: emptyPermissions,
     error: null,
   });
@@ -73,6 +82,7 @@ export const useAdminPermissions: () => [PermissionsReducerState, { update: () =
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelledRequest;
 
     (async () => {
@@ -83,7 +93,7 @@ export const useAdminPermissions: () => [PermissionsReducerState, { update: () =
     return () => {
       cancelledRequest = true;
     };
-  }, [update]);
+  }, [update, enabled]);
 
   return [state, { update }];
 };
