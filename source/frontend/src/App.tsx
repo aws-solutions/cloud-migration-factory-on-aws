@@ -12,12 +12,11 @@ import UserApiClient from "./api_clients/userApiClient";
 import { AppLayout, Button, Flashbar, StatusIndicator } from "@cloudscape-design/components";
 import { useSchema } from "./actions/SchemaHook";
 import ServiceNavigation from "./components/ServiceNavigation";
-import { useAdminPermissions } from "./actions/AdminPermissionsHook";
+import { useUserEntityAccess } from "./actions/UserEntityAccessHook";
 import ToolHelp from "./components/ToolHelp";
 import { useNavigate } from "react-router-dom";
 import { SessionContext } from "./contexts/SessionContext";
 import { AppChildProps } from "./models/AppChildProps";
-import { entityAccessFromPermissions } from "./utils/entity-access-from-permissions";
 import { NotificationContext } from "./contexts/NotificationContext";
 import { CMFTopNavigation } from "./components/CMFTopNavigation";
 import { ToolsContext } from "./contexts/ToolsContext";
@@ -49,8 +48,6 @@ const App = () => {
     lastCentralNotificationDateTime: "lastCentralNotificationDateTime",
   };
 
-  const [entityAccess, setEntityAccess] = useState({});
-
   const localStorageLastNotificationDateTime = localStorage.getItem(locaStorageKeys.lastCentralNotificationDateTime);
   const [lastCentralNotificationDateTime, setLastCentralNotificationDateTime] = useState(
     localStorageLastNotificationDateTime ? JSON.parse(localStorageLastNotificationDateTime) : null
@@ -58,7 +55,10 @@ const App = () => {
 
   const [schemaState, { update: schemaUpdate }] = useSchema();
   const { isLoading: schemaIsLoading, schemas, schemaMetadata, error: schemaError } = schemaState;
-  const [{ data: permissionsData }, { update: permissionsUpdate }] = useAdminPermissions();
+  // The user's own entity access comes from the Login API, so it also works for
+  // users outside the admin group, who cannot read all roles and policies.
+  const [{ data: entityAccess, error: entityAccessError }, { update: permissionsUpdate, reset: permissionsReset }] =
+    useUserEntityAccess();
   let locallastCentralNotificationDateTime: Date | null = null;
 
   React.useEffect(() => {
@@ -269,21 +269,21 @@ const App = () => {
     }
   }, [schemaError]);
 
-  //update of permissions when permissions change.
+  //Tell the user if their permissions could not be loaded.
   useEffect(() => {
-    try {
-      setEntityAccess(entityAccessFromPermissions(permissionsData, userGroups));
-    } catch (e: any) {
-      console.error(e);
+    if (entityAccessError) {
+      const e: any = entityAccessError;
       addNotification({
-        header: "Error",
-        content: e.response?.data || "Unknown error occurred",
+        header: "Your permissions could not be loaded.",
+        content: e.response?.data?.errors?.join(" ") || e.message || "Unknown error occurred",
       });
     }
-  }, [permissionsData]);
+  }, [entityAccessError]);
 
   //Change in user authentication happened.
   useEffect(() => {
+    // A new session must not inherit the previous user's access.
+    permissionsReset();
     openUserSession(idToken);
 
     // returned function will be called on component unmount
@@ -293,7 +293,7 @@ const App = () => {
   }, [idToken]);
 
   useEffect(() => {
-    if (userGroups) {
+    if (idToken && userGroups) {
       permissionsUpdate();
     }
   }, [userGroups]);

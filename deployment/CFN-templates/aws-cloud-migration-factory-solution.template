@@ -1474,6 +1474,7 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_4XX
       RestApiId: !Ref ToolsAPI
 
@@ -1482,8 +1483,28 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_5XX
       RestApiId: !Ref ToolsAPI
+
+  # ToolsAPIDeploy is not redeployed when the stack is updated, so this second
+  # deployment puts the CORS-enabled 4XX and 5XX gateway responses live on upgrades.
+  ToolsAPIGatewayResponsesDeploy:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - ToolsAPIDeploy
+      - ToolsAPIGatewayResponses4xx
+      - ToolsAPIGatewayResponses5xx
+    Properties:
+      RestApiId: !Ref ToolsAPI
+      StageName: prod
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W68
+            reason: "As this is for internal use only tool, and very low number of API calls, no usage plan is required"
+          - id: W45
+            reason: "StageDescription already exists for this Deployment. Re-deploying so that the gateway response is deployed to API."
 
   ToolsAuthorizer:
     Type: AWS::ApiGateway::Authorizer
@@ -2309,6 +2330,7 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_4XX
       RestApiId: !Ref LoginAPI
 
@@ -2317,6 +2339,7 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_5XX
       RestApiId: !Ref LoginAPI
 
@@ -2349,6 +2372,8 @@ Resources:
       - APIMethodLoginPwdResetOPTIONS
       - APIMethodLoginGroupsOPTIONS
       - APIMethodLoginGroupsGet
+      - APIMethodLoginPermissionsOPTIONS
+      - APIMethodLoginPermissionsGet
     Properties:
       RestApiId: !Ref LoginAPI
       StageName: prod
@@ -2549,6 +2574,89 @@ Resources:
               "method.response.header.Access-Control-Allow-Origin": !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
         Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaFunctionLoginGroups.Arn}/invocations'
 
+  APIResourceLoginPermissions:
+    Type: 'AWS::ApiGateway::Resource'
+    Properties:
+      RestApiId: !Ref LoginAPI
+      ParentId: !Ref APIResourceLogin
+      PathPart: "permissions"
+
+  APIMethodLoginPermissionsOPTIONS:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref LoginAPI
+      ResourceId: !Ref APIResourceLoginPermissions
+      HttpMethod: "OPTIONS"
+      AuthorizationType: "NONE"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseModels:
+            'application/json': 'Empty'
+          ResponseParameters:
+            'method.response.header.Access-Control-Allow-Origin': false
+            'method.response.header.Access-Control-Allow-Methods': false
+            'method.response.header.Access-Control-Allow-Headers': false
+      Integration:
+        Type: MOCK
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              "method.response.header.Access-Control-Allow-Origin": !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
+              "method.response.header.Access-Control-Allow-Methods": "'GET,OPTIONS'"
+              "method.response.header.Access-Control-Allow-Headers": "'Content-Type,X-Amz-Date,Authorization,Authorization-Access,X-Api-Key,X-Amz-Security-Token'"
+            ResponseTemplates:
+              'application/json': ''
+        RequestTemplates:
+          "application/json": "{\"statusCode\": 200}"
+
+  # Returns only the caller's own entity access. Uses the Cognito user pool
+  # authorizer because the Login API's Lambda authorizer admits admins only.
+  APIMethodLoginPermissionsGet:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref LoginAPI
+      ResourceId: !Ref APIResourceLoginPermissions
+      HttpMethod: "GET"
+      AuthorizationType: "COGNITO_USER_POOLS"
+      AuthorizerId: !Ref LoginGetAuthorizer
+      RequestValidatorId: !Ref LoginApiRequestValidator
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseModels:
+            'application/json': 'Empty'
+          ResponseParameters:
+            'method.response.header.Access-Control-Allow-Origin': false
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              "method.response.header.Access-Control-Allow-Origin": !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaFunctionLoginPermissions.Arn}/invocations'
+
+  # LoginAPIDeploy is not redeployed when the stack is updated, so this second
+  # deployment puts the permissions route and the CORS-enabled 4XX and 5XX
+  # responses live on upgrades.
+  LoginAPIPermissionsDeploy:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - LoginAPIDeploy
+      - LoginAPIGatewayResponses4xx
+      - LoginAPIGatewayResponses5xx
+      - APIMethodLoginPermissionsOPTIONS
+      - APIMethodLoginPermissionsGet
+    Properties:
+      RestApiId: !Ref LoginAPI
+      StageName: prod
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W68
+            reason: "As this is for internal use only tool, and very low number of API calls, no usage plan is required"
+          - id: W45
+            reason: "StageDescription already exists for this Deployment. Re-deploying so that new resource is deployed to API."
+
   # Admin API
   AdminAPI:
     Type: 'AWS::ApiGateway::RestApi'
@@ -2633,6 +2741,7 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_4XX
       RestApiId: !Ref AdminAPI
 
@@ -2641,8 +2750,28 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_5XX
       RestApiId: !Ref AdminAPI
+
+  # AdminAPIDeploy is not redeployed when the stack is updated, so this second
+  # deployment puts the CORS-enabled 4XX and 5XX gateway responses live on upgrades.
+  AdminAPIGatewayResponsesDeploy:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - AdminAPIDeploy
+      - AdminAPIGatewayResponses4xx
+      - AdminAPIGatewayResponses5xx
+    Properties:
+      RestApiId: !Ref AdminAPI
+      StageName: prod
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W68
+            reason: "As this is for internal use only tool, and very low number of API calls, no usage plan is required"
+          - id: W45
+            reason: "StageDescription already exists for this Deployment. Re-deploying so that the gateway response is deployed to API."
 
   AdminAuthorizer:
     Type: AWS::ApiGateway::Authorizer
@@ -3552,6 +3681,7 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_4XX
       RestApiId: !Ref UserAPI
 
@@ -3560,8 +3690,28 @@ Resources:
     Properties:
       ResponseParameters:
         gatewayresponse.header.Strict-Transport-Security: "'max-age=63072000; includeSubDomains; preload'"
+        gatewayresponse.header.Access-Control-Allow-Origin: !If [ DeployCloudFront, !Sub "'https://${CloudfrontDistribution.DomainName}'", !Sub "'${WebURL}'" ]
       ResponseType: DEFAULT_5XX
       RestApiId: !Ref UserAPI
+
+  # UserAPIDeploy is not redeployed when the stack is updated, so this second
+  # deployment puts the CORS-enabled 4XX and 5XX gateway responses live on upgrades.
+  UserAPIGatewayResponsesDeploy:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - UserAPIDeploy
+      - UserAPIGatewayResponses4xx
+      - UserAPIGatewayResponses5xx
+    Properties:
+      RestApiId: !Ref UserAPI
+      StageName: prod
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W68
+            reason: "As this is for internal use only tool, and very low number of API calls, no usage plan is required"
+          - id: W45
+            reason: "StageDescription already exists for this Deployment. Re-deploying so that the gateway response is deployed to API."
 
   UserAuthorizer:
     Type: AWS::ApiGateway::Authorizer
@@ -4437,6 +4587,54 @@ Resources:
           - id: W28
             reason: "Replacement of this resource is not required, and explicit name of this resource is easy for user to identify"
 
+  LoginPermissionsLambdaRole:
+    Type: 'AWS::IAM::Role'
+    Properties:
+      RoleName: !Sub ${Application}-${Environment}-loginperms-lambda-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          -
+            Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - 'sts:AssumeRole'
+      Path: /
+      Policies:
+        -
+          PolicyName: LambdaRolePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              -
+                Effect: Allow
+                Action:
+                  - 'dynamodb:Scan'
+                Resource:
+                  - !GetAtt RoleDynamoDBTable.Arn
+              -
+                Effect: Allow
+                Action:
+                  - 'dynamodb:GetItem'
+                Resource:
+                  - !GetAtt PolicyDynamoDBTable.Arn
+              -
+                Effect: Allow
+                Action:
+                  - 'logs:CreateLogGroup'
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*"
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W11
+            reason: "The resources ARN is unknown, because it is a random value"
+          - id: W28
+            reason: "Replacement of this resource is not required, and explicit name of this resource is easy for user to identify"
+
   BuildRole:
     Type: 'AWS::IAM::Role'
     Properties:
@@ -5254,6 +5452,55 @@ Resources:
       Action: 'lambda:InvokeFunction'
       Principal: 'apigateway.amazonaws.com'
       SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LoginAPI}/*"
+
+  LambdaFunctionLoginPermissions:
+    Type: 'AWS::Lambda::Function'
+    Properties:
+      Handler: lambda_login_permissions.lambda_handler
+      Runtime: !FindInMap ["Solution", "LambdaRuntime", "Python"]
+      FunctionName: !Sub ${Application}-${Environment}-login-permissions
+      Timeout: 60
+      Code:
+        S3Bucket: !Join ["-", [!FindInMap ["SourceCode", "General", "S3Bucket"], !Ref "AWS::Region"]]
+        S3Key: !Join ["/", [!FindInMap ["SourceCode", "General", "KeyPrefix"],  "lambda_login_permissions.zip"]]
+      Role: !GetAtt LoginPermissionsLambdaRole.Arn
+      Environment:
+        Variables:
+          region: !Ref "AWS::Region"
+          application: !Ref Application
+          environment: !Ref Environment
+          cors: !If [ DeployCloudFront, !Sub 'https://${CloudfrontDistribution.DomainName}', !Ref WebURL ]
+          SOLUTION_ID: !FindInMap [ "Solution", "Data", "SolutionID" ]
+          SOLUTION_VERSION: !FindInMap [ "Solution", "Data", "SolutionVersion" ]
+      Tags:
+        -
+          Key: application
+          Value: !Ref Application
+        -
+          Key: environment
+          Value: !Ref Environment
+        -
+          Key: Name
+          Value: !Sub ${Application}-${Environment}-login-permissions
+      Layers:
+        - !Ref LambdaLayerStdPythonLibs
+        - !Ref LambdaLayerMFPolicyLib
+        - !Ref LambdaLayerMFUtilsLib
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "Deploy in AWS managed environment provides more flexibility for this solution"
+          - id: W92
+            reason: "Reserve Concurrent Execution is not needed for this solution"
+
+  LambdaPermissionLoginPermissions:
+    Type: 'AWS::Lambda::Permission'
+    Properties:
+      FunctionName: !GetAtt LambdaFunctionLoginPermissions.Arn
+      Action: 'lambda:InvokeFunction'
+      Principal: 'apigateway.amazonaws.com'
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LoginAPI}/*/GET/login/permissions"
 
   DefaultSchema:
     Type: 'AWS::Lambda::Function'
@@ -6111,6 +6358,10 @@ Resources:
       - UserAPIDeploy
       - AdminAPIDeploy
       - LoginAPIDeploy
+      - ToolsAPIGatewayResponsesDeploy
+      - UserAPIGatewayResponsesDeploy
+      - AdminAPIGatewayResponsesDeploy
+      - LoginAPIPermissionsDeploy
     Properties:
       TemplateURL: !Sub
         - 'https://${S3Bucket}-reference.s3.amazonaws.com/${KeyPrefix}/aws-cloud-migration-factory-solution-waf-be.template'
